@@ -1,5 +1,7 @@
 package com.winnerx0.calvera.reviews;
 
+import java.io.Serializable;
+
 public record BugFinding(
         String file,
         int startLine,
@@ -9,4 +11,4 @@ public record BugFinding(
         String title,
         String description,
         String suggestion
-) {}
+) implements Serializable {}

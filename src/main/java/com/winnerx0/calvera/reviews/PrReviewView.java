@@ -1,5 +1,6 @@
 package com.winnerx0.calvera.reviews;
 
+import java.io.Serializable;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -19,4 +20,4 @@ public record PrReviewView(
         Long projectId,
         LocalDateTime createdAt,
         LocalDateTime updatedAt
-) {}
+) implements Serializable {}

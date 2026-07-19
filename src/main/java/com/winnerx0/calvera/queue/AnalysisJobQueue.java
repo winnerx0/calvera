@@ -9,8 +9,8 @@ public class AnalysisJobQueue {
 
     private final LinkedBlockingQueue<Long> queue = new LinkedBlockingQueue<>();
 
-    public void enqueue(Long ciEventId) {
-        queue.add(ciEventId);
+    public void enqueue(Long eventId) {
+        queue.add(eventId);
     }
 
     public Long take() throws InterruptedException {
