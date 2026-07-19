@@ -116,9 +116,6 @@ export default function AppShell() {
       <SidebarInset className="bg-background">
         <header className="sticky top-0 z-10 flex h-12 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur-sm">
           <SidebarTrigger className="text-muted-foreground hover:text-foreground" />
-          <span className="font-mono text-[11px] tracking-wider text-muted-foreground/70 uppercase">
-            listening for pull_request
-          </span>
         </header>
         <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-10">
           <Outlet />

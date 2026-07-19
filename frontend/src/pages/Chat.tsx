@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ArrowUp, Loader2, Plus, Search, X } from "lucide-react"
+import ReactMarkdown from "react-markdown"
 import { api, apiUrl, auth } from "@/lib/api"
 import type { PrReview } from "@/lib/types"
 import { Button } from "@/components/ui/button"
@@ -146,7 +147,7 @@ export default function Chat() {
   }
 
   return (
-    <div className="rise mx-auto flex h-[calc(100dvh-11rem)] min-h-[28rem] max-w-2xl flex-col">
+    <div className="rise mx-auto flex h-[calc(100dvh-11rem)] min-h-[28rem] max-w-3xl flex-col">
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pr-1">
         {!selected && thread.length === 0 && (
           <div className="flex h-full flex-col items-start justify-center">
@@ -179,13 +180,12 @@ export default function Chat() {
                     <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
                       <Loader2 className="size-3 animate-spin" /> thinking…
                     </span>
+                  ) : m.role === "assistant" ? (
+                    <div className="w-full text-[14px] leading-relaxed wrap-break-word text-foreground">
+                      <ReactMarkdown components={mdComponents}>{m.content}</ReactMarkdown>
+                    </div>
                   ) : (
-                    <p
-                      className={cn(
-                        "max-w-[36rem] text-[14px] leading-relaxed break-words whitespace-pre-wrap",
-                        m.role === "user" ? "text-muted-foreground" : "text-foreground"
-                      )}
-                    >
+                    <p className="w-full text-[14px] leading-relaxed wrap-break-word whitespace-pre-wrap text-muted-foreground">
                       {m.content}
                     </p>
                   )}
@@ -325,6 +325,51 @@ export default function Chat() {
       </form>
     </div>
   )
+}
+
+const mdComponents = {
+  p: (p: React.HTMLAttributes<HTMLParagraphElement>) => (
+    <p {...p} className="mb-3 last:mb-0 whitespace-pre-wrap" />
+  ),
+  a: (p: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+    <a {...p} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground" />
+  ),
+  ul: (p: React.HTMLAttributes<HTMLUListElement>) => (
+    <ul {...p} className="mb-3 list-disc space-y-1 pl-5 last:mb-0" />
+  ),
+  ol: (p: React.OlHTMLAttributes<HTMLOListElement>) => (
+    <ol {...p} className="mb-3 list-decimal space-y-1 pl-5 last:mb-0" />
+  ),
+  h1: (p: React.HTMLAttributes<HTMLHeadingElement>) => (
+    <h1 {...p} className="mt-2 mb-2 text-[15.5px] font-semibold" />
+  ),
+  h2: (p: React.HTMLAttributes<HTMLHeadingElement>) => (
+    <h2 {...p} className="mt-2 mb-2 text-[15px] font-semibold" />
+  ),
+  h3: (p: React.HTMLAttributes<HTMLHeadingElement>) => (
+    <h3 {...p} className="mt-2 mb-2 text-[14.5px] font-semibold" />
+  ),
+  blockquote: (p: React.HTMLAttributes<HTMLQuoteElement>) => (
+    <blockquote {...p} className="mb-3 border-l-2 border-border pl-3 text-muted-foreground last:mb-0" />
+  ),
+  code: ({ className, children, ...rest }: React.HTMLAttributes<HTMLElement>) => {
+    const inline = !className?.includes("language-")
+    return inline ? (
+      <code {...rest} className="rounded bg-secondary px-1 py-0.5 font-mono text-[12.5px]">
+        {children}
+      </code>
+    ) : (
+      <code {...rest} className={cn("font-mono text-[12.5px]", className)}>
+        {children}
+      </code>
+    )
+  },
+  pre: (p: React.HTMLAttributes<HTMLPreElement>) => (
+    <pre {...p} className="mb-3 overflow-x-auto rounded-md border bg-secondary p-3 last:mb-0" />
+  ),
+  hr: (p: React.HTMLAttributes<HTMLHRElement>) => (
+    <hr {...p} className="my-3 border-border" />
+  ),
 }
 
 function parseSseBlock(block: string): { event: string; data: string } {
