@@ -18,6 +18,8 @@ spring:
             scope:
               - user
               - repo
+  flyway:
+    baseline-on-migrate: true
   threads:
     virtual:
       enabled: true
