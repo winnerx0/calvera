@@ -20,6 +20,7 @@ spring:
               - repo
   flyway:
     baseline-on-migrate: true
+    baseline-version: "0"
   threads:
     virtual:
       enabled: true
