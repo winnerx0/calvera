@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 class ReviewChatService {
 
     private static final int TOP_K = 6;
+    private static final int HISTORY_LIMIT = 10;
 
     private static final String SYSTEM_PROMPT = """
             You are a senior engineer helping the user reason about a specific pull request. \
@@ -75,7 +76,8 @@ class ReviewChatService {
                 .filter(r -> isOwner(r, userId))
                 .map(review -> {
                     List<String> chunks = retrieveContext(reviewId, question);
-                    return formatPrompt(review, chunks, question);
+                    List<Message> history = messageRepository.findByPrReviewIdOrderByCreatedAtAsc(reviewId);
+                    return formatPrompt(review, chunks, history, question);
                 });
     }
 
@@ -89,7 +91,7 @@ class ReviewChatService {
         return embeddingRepository.findTopKContentByPrReviewId(reviewId, literal, TOP_K);
     }
 
-    private String formatPrompt(PrReview review, List<String> chunks, String question) {
+    private String formatPrompt(PrReview review, List<String> chunks, List<Message> history, String question) {
         StringBuilder context = new StringBuilder();
         for (int i = 0; i < chunks.size(); i++) {
             context.append("--- Chunk ").append(i + 1).append(" ---\n")
@@ -98,9 +100,18 @@ class ReviewChatService {
         if (chunks.isEmpty()) {
             context.append("(no diff chunks available)\n");
         }
+
+        StringBuilder convo = new StringBuilder();
+        int from = Math.max(0, history.size() - HISTORY_LIMIT);
+        for (int i = from; i < history.size(); i++) {
+            Message m = history.get(i);
+            convo.append(m.getRole()).append(": ").append(m.getContent()).append("\n\n");
+        }
+
         return "PR: " + review.getRepositoryFullName() + "#" + review.getPrNumber()
                 + (review.getPrTitle() == null ? "" : " — " + review.getPrTitle())
                 + "\n\nRelevant diff context:\n" + context
+                + (convo.length() == 0 ? "" : "\nConversation so far:\n" + convo)
                 + "\nQuestion: " + question;
     }
 

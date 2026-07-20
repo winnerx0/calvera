@@ -34,7 +34,7 @@ class UserServiceImpl implements UserService {
 
         User user = userRepository.findByUsername(username).orElseGet(() -> {
             User newUser = new User();
-            newUser.setUsername(username);
+            newUser.setName(username);
             newUser.setEmail(email != null ? email : username);
             newUser.setPicture(picture);
             newUser.setRole(Role.USER);
@@ -60,12 +60,12 @@ class UserServiceImpl implements UserService {
     @Transactional
     public Optional<UserView> updateUsername(Long id, String username) {
         return userRepository.findById(id).map(user -> {
-            user.setUsername(username);
+            user.setName(username);
             return toView(userRepository.save(user));
         });
     }
 
     private UserView toView(User user) {
-        return new UserView(user.getId(), user.getUsername(), user.getEmail(), user.getPicture(), user.getJoinedAt());
+        return new UserView(user.getId(), user.getName(), user.getEmail(), user.getPicture(), user.getJoinedAt());
     }
 }

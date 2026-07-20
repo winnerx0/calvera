@@ -1,5 +1,6 @@
 package com.winnerx0.calvera.analyzer.internal;
 
+import com.winnerx0.calvera.agent.SimpleGraph;
 import com.winnerx0.calvera.queue.AnalysisJobQueue;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -19,7 +20,7 @@ class WorkerPool {
     private static final int WORKER_COUNT = 3;
 
     private final AnalysisJobQueue analysisJobQueue;
-    private final AnalyzerService analyzerService;
+    private final SimpleGraph simpleGraph;
 
     private ExecutorService executorService;
 
@@ -39,7 +40,7 @@ class WorkerPool {
         while (!Thread.currentThread().isInterrupted()) {
             try {
                 Long id = analysisJobQueue.take();
-                analyzerService.analyze(id);
+                simpleGraph.run(id);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 log.info("Analyzer worker interrupted, shutting down");
