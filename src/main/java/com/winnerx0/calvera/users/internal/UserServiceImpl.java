@@ -32,7 +32,7 @@ class UserServiceImpl implements UserService {
     @Transactional
     public TokenPair findOrCreate(String username, String email, String picture, String githubAccessToken) {
 
-        User user = userRepository.findByUsername(username).orElseGet(() -> {
+        User user = userRepository.findByName(username).orElseGet(() -> {
             User newUser = new User();
             newUser.setName(username);
             newUser.setEmail(email != null ? email : username);
