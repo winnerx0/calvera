@@ -5,6 +5,7 @@ export interface ApiResponse<T> {
 }
 
 export type ReviewStatus = "PENDING" | "ANALYZING" | "DONE" | "FAILED"
+export type PublicationStatus = "PENDING" | "PUBLISHING" | "PUBLISHED" | "FAILED" | "UNKNOWN"
 
 export type Severity = "high" | "medium" | "low"
 
@@ -32,6 +33,9 @@ export interface PrReview {
   summary: string | null
   findings: BugFinding[]
   githubReviewId: number | null
+  publicationStatus: PublicationStatus
+  publicationError: string | null
+  failureReason: string | null
   projectId: number
   createdAt: string
   updatedAt: string

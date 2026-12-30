@@ -26,20 +26,28 @@ export function ReviewPrDialog({ onTriggered }: { onTriggered?: () => void }) {
 
   useEffect(() => {
     if (!open || projects) return
+    const controller = new AbortController()
     api
-      .get<Project[]>("/api/projects")
+      .get<Project[]>("/api/projects", controller.signal)
       .then(setProjects)
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setError(e.message)
+      })
+    return () => controller.abort()
   }, [open, projects])
 
   useEffect(() => {
     if (projectId == null) return
-    setPulls(null)
-    setError(null)
+    const controller = new AbortController()
     api
-      .get<PullRequest[]>(`/api/reviews/pulls?projectId=${projectId}`)
-      .then(setPulls)
-      .catch((e: Error) => setError(e.message))
+      .get<PullRequest[]>(`/api/reviews/pulls?projectId=${projectId}`, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setPulls(result)
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setError(e.message)
+      })
+    return () => controller.abort()
   }, [projectId])
 
   const onOpenChange = (next: boolean) => {
@@ -102,7 +110,12 @@ export function ReviewPrDialog({ onTriggered }: { onTriggered?: () => void }) {
               <select
                 className="h-9 w-full rounded-md border bg-background px-3 text-[13px] outline-none focus:ring-1 focus:ring-ring"
                 value={projectId ?? ""}
-                onChange={(e) => setProjectId(e.target.value ? Number(e.target.value) : null)}
+                onChange={(e) => {
+                  setProjectId(e.target.value ? Number(e.target.value) : null)
+                  setPulls(null)
+                  setError(null)
+                }}
+                disabled={triggering != null}
               >
                 <option value="">Select a project…</option>
                 {projects.map((p) => (

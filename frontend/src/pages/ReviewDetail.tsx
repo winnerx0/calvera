@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom"
 import ReactMarkdown from "react-markdown"
 import type { Components } from "react-markdown"
 import { ArrowLeft, ExternalLink } from "lucide-react"
-import { api } from "@/lib/api"
+import { api, ApiError } from "@/lib/api"
 import type { BugFinding, PrReview } from "@/lib/types"
 import { SeverityBadge, StatusBadge } from "@/components/StatusBadge"
 import { DiffBlock } from "@/components/DiffBlock"
@@ -59,14 +59,40 @@ function Finding({ finding }: { finding: BugFinding }) {
 
 export default function ReviewDetail() {
   const { id } = useParams()
+  return id ? <ReviewDetailPage key={id} id={id} /> : null
+}
+
+function ReviewDetailPage({ id }: { id: string }) {
   const [review, setReview] = useState<PrReview | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api
-      .get<PrReview>(`/api/reviews/${id}`)
-      .then(setReview)
-      .catch((e: Error) => setError(e.message))
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    let polling = true
+
+    async function loadReview() {
+      try {
+        const result = await api.get<PrReview>(`/api/reviews/${id}`, controller.signal)
+        if (controller.signal.aborted) return
+        setReview(result)
+        setError(null)
+        polling = result.status === "PENDING" || result.status === "ANALYZING"
+          || result.publicationStatus === "PUBLISHING"
+          || (result.status === "DONE" && result.publicationStatus === "PENDING")
+      } catch (e) {
+        if (controller.signal.aborted) return
+        setError((e as Error).message)
+        if (e instanceof ApiError && e.status < 500) polling = false
+      }
+      if (polling) timer = setTimeout(loadReview, 2000)
+    }
+
+    void loadReview()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
   }, [id])
 
   return (
@@ -156,6 +182,29 @@ export default function ReviewDetail() {
             </dl>
           </header>
 
+          {review.status === "DONE" && (
+            <p className="text-sm text-muted-foreground" role="status">
+              {review.githubReviewId != null ? (
+                <a
+                  href={`${prUrl(review)}#pullrequestreview-${review.githubReviewId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-4 hover:text-foreground"
+                >
+                  View the published review on GitHub
+                </a>
+              ) : review.publicationStatus === "PUBLISHING" ? (
+                "Publishing the review on GitHub…"
+              ) : review.publicationStatus === "FAILED" ? (
+                review.publicationError ?? "GitHub rejected publication of this review."
+              ) : review.publicationStatus === "PENDING" ? (
+                "Waiting to publish the review on GitHub…"
+              ) : (
+                review.publicationError ?? "Publication could not be confirmed. Check the pull request on GitHub."
+              )}
+            </p>
+          )}
+
           {review.summary && (
             <section className="min-w-0">
               <p className="micro-label mb-4">Summary</p>
@@ -185,7 +234,7 @@ export default function ReviewDetail() {
                 <StatusBadge status={review.status} />
                 <p className="mt-4 max-w-xs text-[14px] text-muted-foreground">
                   {review.status === "FAILED"
-                    ? "Analysis didn't complete for this pull request."
+                    ? review.failureReason ?? "Analysis didn't complete for this pull request."
                     : review.status === "DONE"
                     ? "No potential bugs were detected in this pull request."
                     : "Waiting for analysis. This page will reflect the result once it's ready."}
