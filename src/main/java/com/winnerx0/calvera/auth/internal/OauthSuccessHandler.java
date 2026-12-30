@@ -1,10 +1,12 @@
 package com.winnerx0.calvera.auth.internal;
 
 import com.winnerx0.calvera.auth.TokenPair;
+import com.winnerx0.calvera.auth.TokenService;
 import com.winnerx0.calvera.users.UserService;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,8 +19,6 @@ import org.springframework.security.web.authentication.AuthenticationSuccessHand
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.time.Instant;
-import java.time.LocalDateTime;
 
 @Slf4j
 @Component
@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 class OauthSuccessHandler implements AuthenticationSuccessHandler {
 
     private final UserService userService;
+    private final TokenService tokenService;
     private final OAuth2AuthorizedClientService authorizedClientService;
 
     @Value("${app.frontend-url}")
@@ -42,16 +43,27 @@ class OauthSuccessHandler implements AuthenticationSuccessHandler {
                 oauthToken.getName());
 
         String accessToken = client.getAccessToken().getTokenValue();
+        Number githubAccountId = oAuth2User.getAttribute("id");
         String username = oAuth2User.getAttribute("login");
         String email = oAuth2User.getAttribute("email");
         String picture = oAuth2User.getAttribute("avatar_url");
 
-        TokenPair tokenPair = userService.findOrCreate(username, email, picture, accessToken);
+        if (githubAccountId == null || githubAccountId.longValue() <= 0 || username == null || username.isBlank()) {
+            response.sendError(HttpServletResponse.SC_BAD_GATEWAY, "GitHub account identity is unavailable");
+            return;
+        }
+        long userId = userService.findOrCreateGithubUser(githubAccountId.longValue(), username, email, picture, accessToken);
+        TokenPair tokenPair = tokenService.createTokenPair(userId);
 
-        String redirectUrl = frontendUrl + "/auth/callback"
-                + "?accessToken=" + tokenPair.accessToken()
+        String redirectUrl = frontendUrl.replaceFirst("/+$", "") + "/auth/callback"
+                + "#accessToken=" + tokenPair.accessToken()
                 + "&refreshToken=" + tokenPair.refreshToken();
 
+        HttpSession session = request.getSession(false);
+        if (session != null) {
+            session.invalidate();
+        }
+        response.setHeader("Cache-Control", "no-store");
         response.sendRedirect(redirectUrl);
     }
 }

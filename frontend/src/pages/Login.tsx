@@ -62,7 +62,7 @@ export default function Login() {
 
       <footer className="relative px-8 py-6">
         <span className="font-mono text-[11px] text-muted-foreground/50">
-          calvera · pull_request · opened | synchronize
+          On-demand GitHub pull request reviews
         </span>
       </footer>
     </div>

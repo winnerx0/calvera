@@ -1,12 +1,13 @@
 import { useEffect } from "react"
-import { useNavigate, useSearchParams } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import { auth } from "@/lib/api"
 
 export default function AuthCallback() {
-  const [params] = useSearchParams()
+  const { hash, search } = useLocation()
   const navigate = useNavigate()
 
   useEffect(() => {
+    const params = new URLSearchParams(hash ? hash.slice(1) : search)
     const accessToken = params.get("accessToken")
     const refreshToken = params.get("refreshToken")
     if (accessToken && refreshToken) {
@@ -15,7 +16,7 @@ export default function AuthCallback() {
     } else {
       navigate("/login", { replace: true })
     }
-  }, [params, navigate])
+  }, [hash, search, navigate])
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background">

@@ -1,54 +1,54 @@
 package com.winnerx0.calvera.users.internal;
 
-import com.winnerx0.calvera.auth.TokenPair;
-import com.winnerx0.calvera.auth.TokenService;
 import com.winnerx0.calvera.github.GithubConnectionService;
-import com.winnerx0.calvera.users.UpdateUserRequest;
 import com.winnerx0.calvera.users.UserService;
 import com.winnerx0.calvera.users.UserView;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Duration;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 class UserServiceImpl implements UserService {
 
     private final UserRepository userRepository;
-    private final TokenService tokenService;
     private final GithubConnectionService githubConnectionService;
-    private final RedisTemplate<Object, Object> redisTemplate;
 
     @Override
     @Transactional
-    public TokenPair findOrCreate(String username, String email, String picture, String githubAccessToken) {
-
-        User user = userRepository.findByName(username).orElseGet(() -> {
-            User newUser = new User();
-            newUser.setName(username);
-            newUser.setEmail(email != null ? email : username);
-            newUser.setPicture(picture);
-            newUser.setRole(Role.USER);
-            newUser.setJoinedAt(LocalDateTime.now());
-            log.info("Created new user {}", username);
-            return userRepository.save(newUser);
-        });
-
-        // cache github token
-//        redisTemplate.opsForValue().setIfAbsent("github:access:" + user.getId(), githubAccessToken, Duration.of(24L, ChronoUnit.HOURS));
-
+    public long findOrCreateGithubUser(long githubAccountId, String username, String email, String picture, String githubAccessToken) {
+        String profileEmail = email != null ? email : username;
+        if (userRepository.findByGithubAccountId(githubAccountId).isEmpty()) {
+            List<Long> connectionUserIds = githubConnectionService.findUsersWithAccessToken(githubAccessToken);
+            List<Long> candidates = userRepository.findLegacyCandidates(username, profileEmail,
+                    connectionUserIds.isEmpty() ? List.of(-1L) : connectionUserIds);
+            List<Long> verified = new ArrayList<>();
+            for (Long candidate : candidates) {
+                boolean sameAccount = githubConnectionService.findAccessToken(candidate)
+                        .map(token -> Objects.equals(token, githubAccessToken)
+                                || githubConnectionService.identifyGithubAccount(token).filter(id -> id == githubAccountId).isPresent())
+                        .orElse(false);
+                if (sameAccount) {
+                    verified.add(candidate);
+                }
+            }
+            if (verified.size() > 1) {
+                throw new IllegalStateException("More than one legacy account is linked to this GitHub account");
+            }
+            if (verified.isEmpty()) {
+                userRepository.insertGithubAccount(githubAccountId, username, profileEmail, picture);
+            } else {
+                userRepository.linkLegacyAccount(verified.getFirst(), githubAccountId);
+            }
+        }
+        User user = userRepository.lockGithubUser(githubAccountId).orElseThrow();
         githubConnectionService.saveOrUpdate(user.getId(), githubAccessToken);
-
-        return tokenService.createTokenPair(user.getId());
+        return user.getId();
     }
 
     @Override

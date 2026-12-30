@@ -37,23 +37,24 @@ class JwtFilter extends OncePerRequestFilter {
 
         try {
 
-            if (jwtUtils.extractTokenType(token).equals("access") && SecurityContextHolder.getContext().getAuthentication() == null) {
+            if ("access".equals(jwtUtils.extractTokenType(token)) && SecurityContextHolder.getContext().getAuthentication() == null) {
 
                 String subject = jwtUtils.extractSubject(token);
 
-                UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(subject, null, AuthorityUtils.createAuthorityList("ROLE" + jwtUtils.extractRole(token)));
+                UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(subject, null, AuthorityUtils.createAuthorityList("ROLE_" + jwtUtils.extractRole(token)));
 
                 authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
 
                 SecurityContextHolder.getContext().setAuthentication(authToken);
             }
 
-            filterChain.doFilter(request, response);
         } catch (Exception e) {
             SecurityContextHolder.clearContext();
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setContentType("application/json");
             response.getWriter().write("{\"success\":false,\"data\":null,\"message\":\"Invalid or expired token\"}");
+            return;
         }
+        filterChain.doFilter(request, response);
     }
 }

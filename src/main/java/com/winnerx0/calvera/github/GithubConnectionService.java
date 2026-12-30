@@ -14,4 +14,8 @@ public interface GithubConnectionService {
     Optional<PullRequestView> getPullRequest(Long userId, String repoFullName, int number);
 
     Optional<String> findAccessToken(Long userId);
+
+    List<Long> findUsersWithAccessToken(String accessToken);
+
+    Optional<Long> identifyGithubAccount(String accessToken);
 }
