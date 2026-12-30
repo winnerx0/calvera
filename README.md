@@ -48,6 +48,16 @@ You need Java 21, Node.js 20.19+ or 22.12+, Docker Compose, a GitHub OAuth App, 
 
 The Vite dev server uses `http://localhost:8080` as the API base URL by default. For a separately hosted frontend, set `VITE_API_URL` to the public backend URL at build time and set `FRONTEND_URL` to the frontend origin on the backend. Register `/login/oauth2/code/github` on that backend URL in the GitHub OAuth App.
 
+## Repair the legacy Flyway V1 checksum
+
+If startup reports V1 applied as `1327575631` and resolved as `-937014275`, the database used a historical V1 that omitted the webhook table. V3 brings both versions to the same schema. After backing up the database, run the targeted repair as the database migration owner against the same database and schema used by Flyway, then restart the backend. Set `CALVERA_PG_DSN` to a PostgreSQL connection string accepted by `psql`.
+
+```sh
+psql "$CALVERA_PG_DSN" -X -v ON_ERROR_STOP=1 -f ops/repair-flyway-v1-checksum.sql
+```
+
+The script checks the V1 history entry and updates only the known legacy checksum. Flyway validates the history and applies pending migrations at startup.
+
 ## API
 
 | Method | Path | Description |
