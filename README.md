@@ -1,94 +1,66 @@
 # Calvera
 
-AI-powered GitHub PR review tool. Calvera listens to GitHub `pull_request` webhooks, analyzes diffs with an LLM, posts a review with a summary and bug findings, and lets you chat with the analysis.
+Calvera reviews GitHub pull requests on demand. Sign in with GitHub, connect a repository as a project, and choose an open pull request. Calvera analyzes its diff, saves a summary and findings, and attempts to publish them to GitHub using your GitHub connection. You can ask follow-up questions in Chat.
 
-## Stack
+The backend uses Spring Boot 4, Java 21, Spring Modulith, Spring AI, Flyway, and PostgreSQL with pgvector. Review jobs are stored in PostgreSQL so the worker can resume them after a restart. The frontend uses React 19, Vite, and Tailwind CSS.
 
-- **Backend** — Spring Boot 3 (Java 21, virtual threads), Spring Modulith, Spring AI, Flyway, pgvector
-- **Frontend** — React 19, Vite, Tailwind CSS, shadcn/ui
-- **Infra** — PostgreSQL (pgvector), Redis, GitHub OAuth2
+## Run locally
 
-## How it works
+You need Java 21, Node.js 20.19+ or 22.12+, Docker Compose, a GitHub OAuth App, and an OpenAI-compatible endpoint that supports chat completions and embeddings.
 
-1. A GitHub `pull_request` webhook fires on `opened` / `synchronize`
-2. Calvera fetches the diff and queues an analysis job (Redis)
-3. An LLM analyzes the diff, generates a summary and bug findings, and posts a GitHub PR review
-4. The review and conversation are stored with vector embeddings for semantic chat
-5. Users can chat with any review via a streaming SSE endpoint
+1. Create a GitHub OAuth App. Set its homepage URL to `http://localhost:5173` and its authorization callback URL to `http://localhost:8080/login/oauth2/code/github`.
+2. Create a `.env` file in the repository root.
 
-## Prerequisites
+   ```dotenv
+   DB_USERNAME=calvera
+   DB_PASSWORD=your_local_password
+   GITHUB_CLIENT_ID=your_oauth_client_id
+   GITHUB_CLIENT_SECRET=your_oauth_client_secret
+   JWT_SECRET_KEY=paste_base64_output_here
+   LLM_API_KEY=your_llm_api_key
+   LLM_BASE_URL=https://api.openai.com
+   FRONTEND_URL=http://localhost:5173
+   ```
 
-- Java 21
-- Node 20+
-- Docker (for Postgres + Redis)
-- GitHub OAuth App
-- GitHub personal access token (for posting reviews)
-- OpenAI-compatible LLM endpoint
+   Generate the signing key with `openssl rand -base64 32` and paste its output into `JWT_SECRET_KEY`. The Base64 value must decode to at least 32 bytes.
 
-## Setup
+3. Start PostgreSQL and the backend from the repository root.
 
-**1. Start dependencies**
+   ```sh
+   docker compose up -d --wait postgres
+   set -a
+   . ./.env
+   set +a
+   ./mvnw spring-boot:run
+   ```
 
-```bash
-docker compose up postgres redis -d
-```
+   To run the backend in Docker instead, use `docker compose up --build`. Compose loads `.env` and starts PostgreSQL and the backend. Start the frontend as shown below.
 
-**2. Configure environment**
+4. Start the frontend in a second terminal.
 
-Create a `.env` file (used by Docker Compose and the backend):
+   ```sh
+   cd frontend
+   npm ci
+   npm run dev -- --strictPort
+   ```
 
-```env
-DB_USERNAME=calvera
-DB_PASSWORD=yourpassword
+5. Open `http://localhost:5173` and sign in with GitHub. Add a project under **Projects**, choose **Review a PR**, and select an open pull request. The review page updates while analysis and publication are in progress. Use **Chat** to open a conversation about that review.
 
-GITHUB_CLIENT_ID=your_github_oauth_client_id
-GITHUB_CLIENT_SECRET=your_github_oauth_client_secret
-GITHUB_TOKEN=your_github_pat
-
-JWT_SECRET_KEY=at_least_32_char_secret
-
-LLM_API_KEY=your_openai_api_key
-LLM_BASE_URL=https://api.openai.com   # or any OpenAI-compatible base URL
-
-FRONTEND_URL=http://localhost:5173
-```
-
-**3. Run the backend**
-
-```bash
-./mvnw spring-boot:run
-```
-
-**4. Run the frontend**
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Frontend at `http://localhost:5173`, backend at `http://localhost:8080`.
-
-## GitHub webhook
-
-Point your repo's webhook at `https://<your-host>/api/webhook/github` with content type `application/json` and the `pull_request` event selected.
-
-## Docker (full stack)
-
-```bash
-docker compose up --build
-```
+The Vite dev server uses `http://localhost:8080` as the API base URL by default. For a separately hosted frontend, set `VITE_API_URL` to the public backend URL at build time and set `FRONTEND_URL` to the frontend origin on the backend. Register `/login/oauth2/code/github` on that backend URL in the GitHub OAuth App.
 
 ## API
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/reviews` | List all reviews |
-| GET | `/api/reviews/:id` | Get a review |
-| GET | `/api/reviews/:id/messages` | Get chat history |
-| GET | `/api/reviews/:id/chat/stream` | Stream a chat response (SSE) |
-| POST | `/api/reviews/:id/chat` | Send a chat message |
-| GET | `/api/projects` | List projects |
+| GET | `/api/github/repos` | List repositories available through the GitHub connection |
+| GET | `/api/projects` | List your projects |
 | POST | `/api/projects` | Create a project |
-| GET | `/api/user/me` | Get current user |
-| POST | `/api/auth/refresh` | Refresh JWT tokens |
+| GET | `/api/reviews/pulls?projectId=:id` | List open pull requests for a project |
+| POST | `/api/reviews/trigger` | Queue a review with `projectId` and `prNumber` |
+| GET | `/api/reviews` | List your reviews, optionally filtered by `projectId` |
+| GET | `/api/reviews/:id` | Get a review with analysis and GitHub publication status |
+| GET | `/api/reviews/:id/messages` | Get saved chat history |
+| GET | `/api/reviews/:id/chat/stream?question=...` | Stream a chat response using server-sent events |
+| POST | `/api/reviews/:id/chat` | Send a chat question and receive the complete answer |
+| GET | `/api/user/me` | Get the current user |
+| POST | `/api/auth/refresh` | Refresh session tokens |
