@@ -1,24 +1,28 @@
 package com.winnerx0.calvera.analyzer.internal;
 
-import com.winnerx0.calvera.analyzer.AiAssistant;
+import com.winnerx0.calvera.reviews.AiAssistant;
 import com.winnerx0.calvera.reviews.BugFinding;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.converter.BeanOutputConverter;
+import org.springframework.ai.converter.MarkdownCodeBlockCleaner;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
+import java.util.Set;
 
-@Slf4j
 @Component
 class OpenAiClient implements AiAssistant {
+
+    private static final Set<String> SEVERITIES = Set.of("high", "medium", "low");
+    private static final Set<String> CATEGORIES = Set.of("bug", "security", "logic", "performance");
 
     private static final String BUG_DETECTION_SYSTEM_PROMPT = """
             You are a senior software engineer doing a careful pull-request review. You will be \
@@ -45,10 +49,14 @@ class OpenAiClient implements AiAssistant {
     private final ChatClient chatClient;
     private final EmbeddingModel embeddingModel;
     private final BeanOutputConverter<BugReport> outputConverter = new BeanOutputConverter<>(BugReport.class);
+    private final ObjectReader outputReader;
+    private final MarkdownCodeBlockCleaner codeBlockCleaner = new MarkdownCodeBlockCleaner();
 
-    OpenAiClient(ChatClient.Builder builder, EmbeddingModel embeddingModel) {
+    OpenAiClient(ChatClient.Builder builder, EmbeddingModel embeddingModel, JsonMapper jsonMapper) {
         this.chatClient = builder.build();
         this.embeddingModel = embeddingModel;
+        this.outputReader = jsonMapper.readerFor(BugReport.class)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
     BugReport detectBugs(String prTitle, String diff) {
@@ -67,18 +75,17 @@ class OpenAiClient implements AiAssistant {
                     "Model returned an empty response (likely token budget exhausted before output)");
         }
 
+        BugReport report;
         try {
-            BugReport report = outputConverter.convert(content);
-            if (Objects.isNull(report)) {
-                return new BugReport("Analysis produced no output.", List.of());
-            }
-            return new BugReport(
-                    report.summary(),
-                    report.findings() == null ? List.of() : report.findings());
-        } catch (Exception e) {
-            log.warn("Failed to parse bug detection output ({}): {}", e.getMessage(), truncate(content));
-            throw new IllegalStateException("Could not parse model output as JSON", e);
+            report = outputReader.readValue(codeBlockCleaner.clean(content.strip()));
+        } catch (RuntimeException error) {
+            throw new IllegalStateException("The model did not return a valid review report.", error);
         }
+        if (report == null || !hasText(report.summary()) || report.findings() == null
+                || report.findings().stream().anyMatch(finding -> !validFinding(finding))) {
+            throw new IllegalStateException("The model returned an incomplete review report.");
+        }
+        return report;
     }
 
     @Override
@@ -128,8 +135,15 @@ class OpenAiClient implements AiAssistant {
 
     }
 
-    private String truncate(String s) {
-        return s.length() <= 500 ? s : s.substring(0, 500) + "…";
+    private boolean validFinding(BugFinding finding) {
+        return finding != null && hasText(finding.file()) && hasText(finding.title()) && hasText(finding.description())
+                && finding.startLine() > 0 && finding.endLine() >= finding.startLine()
+                && finding.severity() != null && SEVERITIES.contains(finding.severity())
+                && finding.category() != null && CATEGORIES.contains(finding.category());
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     record BugReport(String summary, List<BugFinding> findings) {

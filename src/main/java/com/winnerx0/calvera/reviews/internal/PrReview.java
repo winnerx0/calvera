@@ -1,6 +1,7 @@
 package com.winnerx0.calvera.reviews.internal;
 
 import com.winnerx0.calvera.reviews.ReviewStatus;
+import com.winnerx0.calvera.reviews.PublicationStatus;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -8,9 +9,11 @@ import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Entity
 @Table(name = "pr_reviews")
@@ -47,6 +50,20 @@ class PrReview {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private ReviewStatus status = ReviewStatus.PENDING;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 32)
+    private PublicationStatus publicationStatus = PublicationStatus.PENDING;
+
+    @Column(columnDefinition = "TEXT")
+    private String failureReason;
+
+    @Column(columnDefinition = "TEXT")
+    private String publicationError;
+
+    private UUID claimToken;
+
+    private Instant leaseUntil;
 
     @Column(columnDefinition = "TEXT")
     private String summary;

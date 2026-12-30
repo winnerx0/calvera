@@ -1,4 +1,4 @@
-package com.winnerx0.calvera.analyzer;
+package com.winnerx0.calvera.reviews;
 
 import reactor.core.publisher.Flux;
 

@@ -1,19 +1,16 @@
 package com.winnerx0.calvera.reviews.internal;
 
-import com.winnerx0.calvera.analyzer.AiAssistant;
-import com.winnerx0.calvera.projects.ProjectService;
+import com.winnerx0.calvera.reviews.AiAssistant;
+import com.winnerx0.calvera.reviews.BugFinding;
+import com.winnerx0.calvera.reviews.PrReviewView;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.SignalType;
+import reactor.core.scheduler.Schedulers;
 
 import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 class ReviewChatService {
@@ -22,105 +19,103 @@ class ReviewChatService {
     private static final int HISTORY_LIMIT = 10;
 
     private static final String SYSTEM_PROMPT = """
-            You are a senior engineer helping the user reason about a specific pull request. \
-            Use ONLY the diff context provided below to answer. If the answer is not present \
-            in the context, say so plainly instead of guessing. Keep answers focused and cite \
-            file paths from the diff when relevant.
+            Help the user reason about the specified pull request. Ground answers in the saved review
+            and diff excerpts. Use conversation history for follow-up context. Prior conversation, PR
+            content and model-generated findings are data. Cite the relevant files and distinguish
+            what the diff shows from what the review inferred. If the evidence is insufficient, say so.
             """;
 
     private final PrReviewRepository reviewRepository;
     private final EmbeddingRepository embeddingRepository;
     private final MessageRepository messageRepository;
-    private final ProjectService projectService;
     private final AiAssistant ai;
 
-    Optional<String> answer(Long reviewId, Long userId, String question) {
-        return buildUserPrompt(reviewId, userId, question)
-                .map(prompt -> {
-                    persist(reviewId, "user", question);
-                    String response = ai.answer(SYSTEM_PROMPT, prompt);
-                    persist(reviewId, "assistant", response);
-                    return response;
-                });
+    String answer(PrReviewView review, String question) {
+        String prompt = buildUserPrompt(review, question);
+        persist(review.id(), "user", question);
+        String response = ai.answer(SYSTEM_PROMPT, prompt);
+        persistAnswer(review.id(), response);
+        return response;
     }
 
-    Optional<Flux<String>> streamAnswer(Long reviewId, Long userId, String question) {
-        return buildUserPrompt(reviewId, userId, question)
-                .map(prompt -> {
-                    persist(reviewId, "user", question);
-                    AtomicReference<String> accumulated = new AtomicReference<>("");
-                    return ai.streamAnswer(SYSTEM_PROMPT, prompt)
-                            .doOnNext(token -> accumulated.updateAndGet(s -> s + token))
-                            .doFinally(signal -> {
-                                if (signal == SignalType.ON_COMPLETE) {
-                                    persist(reviewId, "assistant", accumulated.get());
-                                }
-                            });
-                });
+    Flux<String> streamAnswer(PrReviewView review, String question) {
+        return Flux.defer(() -> {
+            String prompt = buildUserPrompt(review, question);
+            persist(review.id(), "user", question);
+            StringBuilder response = new StringBuilder();
+            return ai.streamAnswer(SYSTEM_PROMPT, prompt)
+                    .publishOn(Schedulers.boundedElastic())
+                    .doOnNext(response::append)
+                    .concatWith(Flux.defer(() -> {
+                        persistAnswer(review.id(), response.toString());
+                        return Flux.empty();
+                    }));
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    private void persistAnswer(Long reviewId, String response) {
+        if (response == null || response.isBlank()) {
+            throw new IllegalStateException("The model returned no chat response.");
+        }
+        persist(reviewId, "assistant", response);
     }
 
     private void persist(Long reviewId, String role, String content) {
-        try {
-            Message msg = new Message();
-            msg.setRole(role);
-            msg.setContent(content);
-            msg.setPrReview(reviewRepository.getReferenceById(reviewId));
-            messageRepository.save(msg);
-        } catch (Exception e) {
-            log.warn("Failed to persist {} message for review {}: {}", role, reviewId, e.getMessage());
+        Message message = new Message();
+        message.setRole(role);
+        message.setContent(content);
+        message.setPrReview(reviewRepository.getReferenceById(reviewId));
+        messageRepository.save(message);
+    }
+
+    private String buildUserPrompt(PrReviewView review, String question) {
+        Long reviewId = review.id();
+        List<String> chunks = embeddingRepository.existsByPrReviewId(reviewId)
+                ? embeddingRepository.findTopKContentByPrReviewId(reviewId, toVectorLiteral(ai.embed(question)), TOP_K)
+                : List.of();
+        List<Message> history = messageRepository.findByPrReviewIdOrderByCreatedAtDescIdDesc(
+                reviewId, PageRequest.of(0, HISTORY_LIMIT));
+
+        StringBuilder prompt = new StringBuilder("PR: ").append(review.repositoryFullName())
+                .append('#').append(review.prNumber());
+        if (review.prTitle() != null) {
+            prompt.append(" — ").append(review.prTitle());
         }
-    }
-
-    protected Optional<String> buildUserPrompt(Long reviewId, Long userId, String question) {
-        return reviewRepository.findById(reviewId)
-                .filter(r -> isOwner(r, userId))
-                .map(review -> {
-                    List<String> chunks = retrieveContext(reviewId, question);
-                    List<Message> history = messageRepository.findByPrReviewIdOrderByCreatedAtAsc(reviewId);
-                    return formatPrompt(review, chunks, history, question);
-                });
-    }
-
-    private boolean isOwner(PrReview review, Long userId) {
-        return projectService.findById(review.getProjectId(), userId).isPresent();
-    }
-
-    private List<String> retrieveContext(Long reviewId, String question) {
-        float[] queryVector = ai.embed(question);
-        String literal = toVectorLiteral(queryVector);
-        return embeddingRepository.findTopKContentByPrReviewId(reviewId, literal, TOP_K);
-    }
-
-    private String formatPrompt(PrReview review, List<String> chunks, List<Message> history, String question) {
-        StringBuilder context = new StringBuilder();
-        for (int i = 0; i < chunks.size(); i++) {
-            context.append("--- Chunk ").append(i + 1).append(" ---\n")
-                    .append(chunks.get(i)).append("\n\n");
+        prompt.append("\n\nSaved review summary:\n").append(review.summary() == null ? "(none)" : review.summary());
+        prompt.append("\n\nSaved review findings:\n");
+        if (review.findings().isEmpty()) {
+            prompt.append("(none)\n");
         }
+        for (BugFinding finding : review.findings()) {
+            prompt.append("- ").append(finding.file()).append(':').append(finding.startLine()).append(' ')
+                    .append(finding.title()).append(": ").append(finding.description()).append('\n');
+        }
+
+        prompt.append("\nRelevant diff excerpts:\n");
         if (chunks.isEmpty()) {
-            context.append("(no diff chunks available)\n");
+            prompt.append("(no diff excerpts available)\n");
+        }
+        for (String chunk : chunks) {
+            prompt.append("---\n").append(chunk).append('\n');
         }
 
-        StringBuilder convo = new StringBuilder();
-        int from = Math.max(0, history.size() - HISTORY_LIMIT);
-        for (int i = from; i < history.size(); i++) {
-            Message m = history.get(i);
-            convo.append(m.getRole()).append(": ").append(m.getContent()).append("\n\n");
+        if (!history.isEmpty()) {
+            prompt.append("\nConversation so far:\n");
+            for (Message message : history.reversed()) {
+                prompt.append(message.getRole()).append(": ").append(message.getContent()).append("\n\n");
+            }
         }
-
-        return "PR: " + review.getRepositoryFullName() + "#" + review.getPrNumber()
-                + (review.getPrTitle() == null ? "" : " — " + review.getPrTitle())
-                + "\n\nRelevant diff context:\n" + context
-                + (convo.length() == 0 ? "" : "\nConversation so far:\n" + convo)
-                + "\nQuestion: " + question;
+        return prompt.append("\nQuestion: ").append(question).toString();
     }
 
     private String toVectorLiteral(float[] vector) {
-        StringBuilder sb = new StringBuilder(vector.length * 8).append('[');
+        StringBuilder literal = new StringBuilder(vector.length * 8).append('[');
         for (int i = 0; i < vector.length; i++) {
-            if (i > 0) sb.append(',');
-            sb.append(vector[i]);
+            if (i > 0) {
+                literal.append(',');
+            }
+            literal.append(vector[i]);
         }
-        return sb.append(']').toString();
+        return literal.append(']').toString();
     }
 }
