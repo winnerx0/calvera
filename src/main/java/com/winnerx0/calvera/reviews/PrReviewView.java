@@ -19,5 +19,8 @@ public record PrReviewView(
         Long githubReviewId,
         Long projectId,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        PublicationStatus publicationStatus,
+        String failureReason,
+        String publicationError
 ) implements Serializable {}

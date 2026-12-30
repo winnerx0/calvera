@@ -6,25 +6,27 @@ import com.winnerx0.calvera.github.GithubConnectionService;
 import com.winnerx0.calvera.github.PullRequestView;
 import com.winnerx0.calvera.projects.ProjectService;
 import com.winnerx0.calvera.projects.ProjectView;
-import com.winnerx0.calvera.reviews.PrReviewCreatedEvent;
 import com.winnerx0.calvera.reviews.MessageView;
 import com.winnerx0.calvera.reviews.PrReviewService;
 import com.winnerx0.calvera.reviews.PrReviewView;
+import com.winnerx0.calvera.reviews.ReviewStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import reactor.core.publisher.Flux;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 @Slf4j
 @RestController
@@ -35,27 +37,28 @@ class PrReviewController {
     private final PrReviewService prReviewService;
     private final ProjectService projectService;
     private final GithubConnectionService githubConnectionService;
-    private final ApplicationEventPublisher eventPublisher;
     private final ReviewChatService chatService;
     private final ObjectMapper objectMapper;
+
+    private static final int MAX_QUESTION_LENGTH = 4000;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<PrReviewView>>> getAll(
             @RequestParam(value = "projectId", required = false) Long projectId,
             Authentication authentication) {
+        Long userId = userId(authentication);
         if (projectId != null) {
-            Long userId = userId(authentication);
             if (projectService.findById(projectId, userId).isEmpty()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Project not found"));
             }
-            return ResponseEntity.ok(ApiResponse.ok(prReviewService.findByProjectId(projectId)));
+            return ResponseEntity.ok(ApiResponse.ok(prReviewService.findByProjectIdAndOwner(projectId, userId)));
         }
-        return ResponseEntity.ok(ApiResponse.ok(prReviewService.findAll()));
+        return ResponseEntity.ok(ApiResponse.ok(prReviewService.findAllForOwner(userId)));
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<ApiResponse<PrReviewView>> getById(@PathVariable Long id) {
-        return prReviewService.findById(id)
+    public ResponseEntity<ApiResponse<PrReviewView>> getById(@PathVariable Long id, Authentication authentication) {
+        return prReviewService.findByIdAndOwner(id, userId(authentication))
                 .map(view -> ResponseEntity.ok(ApiResponse.ok(view)))
                 .orElse(ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Review not found")));
     }
@@ -77,6 +80,9 @@ class PrReviewController {
     @PostMapping("/trigger")
     public ResponseEntity<ApiResponse<PrReviewView>> trigger(@RequestBody TriggerReviewRequest request, Authentication authentication) {
 
+        if (request.projectId() == null || request.prNumber() <= 0) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Project and pull request are required"));
+        }
         Long userId = userId(authentication);
         Optional<ProjectView> project = projectService.findById(request.projectId(), userId);
 
@@ -92,7 +98,10 @@ class PrReviewController {
         }
 
         PullRequestView view = pr.get();
-        String deliveryId = "manual:" + request.projectId() + ":" + view.number() + ":" + System.currentTimeMillis();
+        if (view.headSha() == null || view.baseSha() == null) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(ApiResponse.error("GitHub did not return the pull request revision"));
+        }
+        String deliveryId = "manual:" + UUID.randomUUID();
 
         PrReviewView saved = prReviewService.save(
                 deliveryId,
@@ -105,7 +114,6 @@ class PrReviewController {
                 null,
                 project.get().id());
 
-        eventPublisher.publishEvent(new PrReviewCreatedEvent(saved.id()));
         log.info("Manually queued PR review {} for {}#{}", saved.id(), repositoryFullName, view.number());
 
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.ok(saved));
@@ -114,8 +122,7 @@ class PrReviewController {
     @GetMapping("/{id}/messages")
     public ResponseEntity<ApiResponse<List<MessageView>>> getMessages(
             @PathVariable Long id, Authentication authentication) {
-        return prReviewService.findById(id)
-                .filter(r -> projectService.findById(r.projectId(), userId(authentication)).isPresent())
+        return prReviewService.findByIdAndOwner(id, userId(authentication))
                 .map(r -> ResponseEntity.ok(ApiResponse.ok(prReviewService.findMessages(id))))
                 .orElse(ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Review not found")));
     }
@@ -125,52 +132,82 @@ class PrReviewController {
             @PathVariable Long id,
             @RequestBody ChatRequest request,
             Authentication authentication) {
-        if (request.question() == null || request.question().isBlank()) {
-            return ResponseEntity.badRequest().body(ApiResponse.error("Question is required"));
+        if (!validQuestion(request.question())) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(questionError()));
         }
-        return chatService.answer(id, userId(authentication), request.question())
-                .map(answer -> ResponseEntity.ok(ApiResponse.ok(Map.of("answer", answer))))
-                .orElse(ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Review not found")));
+        Optional<PrReviewView> review = prReviewService.findByIdAndOwner(id, userId(authentication));
+        if (review.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("Review not found"));
+        }
+        if (review.get().status() != ReviewStatus.DONE) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.error("Analysis must complete before you can chat."));
+        }
+        return ResponseEntity.ok(ApiResponse.ok(Map.of("answer", chatService.answer(review.get(), request.question().strip()))));
     }
 
     @GetMapping(value = "/{id}/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chatStream(@PathVariable Long id, @RequestParam("question") String question, Authentication authentication) {
-        SseEmitter emitter = new SseEmitter(0L);
-        if (question == null || question.isBlank()) {
-            try {
-                emitter.send(SseEmitter.event().name("error").data("Question is required"));
-            } catch (IOException ignored) {}
-            emitter.complete();
+        SseEmitter emitter = new SseEmitter(Duration.ofMinutes(3).toMillis());
+        if (!validQuestion(question)) {
+            finishStream(emitter, "error", questionError());
             return emitter;
         }
 
-        Optional<Flux<String>> stream = chatService.streamAnswer(id, userId(authentication), question);
-
-        if (stream.isEmpty()) {
-            try {
-                emitter.send(SseEmitter.event().name("error").data("Review not found"));
-            } catch (IOException ignored) {}
-            emitter.complete();
+        Optional<PrReviewView> review = prReviewService.findByIdAndOwner(id, userId(authentication));
+        if (review.isEmpty()) {
+            finishStream(emitter, "error", "Review not found");
+            return emitter;
+        }
+        if (review.get().status() != ReviewStatus.DONE) {
+            finishStream(emitter, "error", "Analysis must complete before you can chat.");
             return emitter;
         }
 
-        stream.get().subscribe(
+        Disposable.Swap subscription = Disposables.swap();
+        emitter.onCompletion(subscription::dispose);
+        emitter.onError(error -> subscription.dispose());
+        emitter.onTimeout(() -> {
+            subscription.dispose();
+            finishStream(emitter, "error", "The chat response timed out. Try again.");
+        });
+
+        subscription.update(chatService.streamAnswer(review.get(), question.strip()).subscribe(
                 token -> {
                     try {
                         String json = objectMapper.writeValueAsString(token);
                         emitter.send(SseEmitter.event().name("token").data(json));
                     } catch (IOException e) {
+                        subscription.dispose();
                         emitter.completeWithError(e);
+                    } catch (IllegalStateException closed) {
+                        subscription.dispose();
                     }
                 },
-                emitter::completeWithError,
-                () -> {
-                    try {
-                        emitter.send(SseEmitter.event().name("done").data(""));
-                    } catch (IOException ignored) {}
-                    emitter.complete();
-                });
+                error -> {
+                    log.warn("Chat response failed for review {}", id);
+                    finishStream(emitter, "error", "Calvera could not finish the chat response. Try again.");
+                },
+                () -> finishStream(emitter, "done", "")));
         return emitter;
+    }
+
+    private void finishStream(SseEmitter emitter, String event, String message) {
+        try {
+            emitter.send(SseEmitter.event().name(event).data(message));
+            emitter.complete();
+        } catch (IOException error) {
+            emitter.completeWithError(error);
+        } catch (IllegalStateException closed) {
+            // The connection closed before the terminal event could be sent.
+        }
+    }
+
+    private boolean validQuestion(String question) {
+        return question != null && !question.isBlank() && question.strip().length() <= MAX_QUESTION_LENGTH;
+    }
+
+    private String questionError() {
+        return "Question must contain 1 to " + MAX_QUESTION_LENGTH + " characters.";
     }
 
     private Long userId(Authentication authentication) {

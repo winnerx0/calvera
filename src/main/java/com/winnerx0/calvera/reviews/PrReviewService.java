@@ -15,21 +15,23 @@ public interface PrReviewService {
                       String rawPayload,
                       Long projectId);
 
-    Optional<PrReviewView> findById(Long id);
+    Optional<PrReviewView> findByIdAndOwner(Long id, Long userId);
 
-    List<PrReviewView> findAll();
+    List<PrReviewView> findAllForOwner(Long userId);
 
-    List<PrReviewView> findByProjectId(Long projectId);
+    List<PrReviewView> findByProjectIdAndOwner(Long projectId, Long userId);
 
-    void updateStatusAnalyzing(Long id);
+    Optional<ReviewWork> claimNext();
 
-    void updateStatusDone(Long id, String summary, List<BugFinding> findings, Long githubReviewId);
+    boolean renewClaim(ReviewWork work);
 
-    void updateStatusFailed(Long id);
+    boolean saveAnalysis(ReviewWork work, String summary, List<BugFinding> findings, List<EmbeddingChunk> chunks);
 
-    void saveEmbeddings(Long reviewId, List<EmbeddingChunk> chunks);
+    boolean beginPublication(ReviewWork work);
+
+    void finishPublication(ReviewWork work, PublicationStatus status, Long githubReviewId, String error);
+
+    void failWork(ReviewWork work, String reason);
 
     List<MessageView> findMessages(Long reviewId);
-
-    MessageView saveMessage(Long reviewId, String role, String content);
 }

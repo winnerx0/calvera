@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ArrowUp, Loader2, Plus, Search, X } from "lucide-react"
 import ReactMarkdown from "react-markdown"
-import { api, apiUrl, auth } from "@/lib/api"
+import { api } from "@/lib/api"
 import type { PrReview } from "@/lib/types"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -10,6 +10,7 @@ import { StatusBadge } from "@/components/StatusBadge"
 import { cn } from "@/lib/utils"
 
 type Message = { role: "user" | "assistant"; content: string }
+const emptyThread: Message[] = []
 
 export default function Chat() {
   const [reviews, setReviews] = useState<PrReview[] | null>(null)
@@ -19,6 +20,8 @@ export default function Chat() {
   const [question, setQuestion] = useState("")
   const [streaming, setStreaming] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [historyError, setHistoryError] = useState<{ reviewId: number; message: string } | null>(null)
+  const [historyAttempt, setHistoryAttempt] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [search, setSearch] = useState("")
   const abortRef = useRef<AbortController | null>(null)
@@ -54,7 +57,26 @@ export default function Chat() {
     () => reviews?.find((r) => r.id === selectedId) ?? null,
     [reviews, selectedId]
   )
-  const thread = selectedId != null ? threads[selectedId] ?? [] : []
+  const savedThread = selectedId == null ? undefined : threads[selectedId]
+  const thread = savedThread ?? emptyThread
+  const historyLoaded = savedThread != null
+  const currentHistoryError = historyError?.reviewId === selectedId ? historyError?.message : null
+
+  useEffect(() => {
+    if (selectedId == null || historyLoaded) return
+    const controller = new AbortController()
+    api.get<Message[]>(`/api/reviews/${selectedId}/messages`, controller.signal)
+      .then((messages) => {
+        if (!controller.signal.aborted) {
+          setThreads((prev) => ({ ...prev, [selectedId]: messages }))
+          setHistoryError(null)
+        }
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setHistoryError({ reviewId: selectedId, message: e.message })
+      })
+    return () => controller.abort()
+  }, [selectedId, historyLoaded, historyAttempt])
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
@@ -76,6 +98,7 @@ export default function Chat() {
     setSelectedId(id)
     setPickerOpen(false)
     setSearch("")
+    setError(null)
   }
 
   const append = (id: number, fn: (m: Message[]) => Message[]) =>
@@ -83,7 +106,7 @@ export default function Chat() {
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedId || !question.trim() || streaming) return
+    if (selectedId == null || !historyLoaded || !question.trim() || abortRef.current) return
     const id = selectedId
     const q = question.trim()
     setQuestion("")
@@ -98,25 +121,25 @@ export default function Chat() {
     const controller = new AbortController()
     abortRef.current = controller
 
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     try {
-      const url = apiUrl(`/api/reviews/${id}/chat/stream?question=${encodeURIComponent(q)}`)
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${auth.accessToken ?? ""}` },
-        signal: controller.signal,
-      })
-      if (!res.ok || !res.body) throw new Error(`Stream failed (${res.status})`)
-      const reader = res.body.getReader()
+      const path = `/api/reviews/${id}/chat/stream?question=${encodeURIComponent(q)}`
+      const res = await api.stream(path, controller.signal)
+      if (!res.ok || !res.body || !res.headers.get("content-type")?.startsWith("text/event-stream")) {
+        throw new Error(`Chat request failed (${res.status}).`)
+      }
+      reader = res.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ""
 
       while (true) {
         const { value, done } = await reader.read()
-        if (done) break
+        if (done) throw new Error("The chat connection closed before the answer was ready.")
         buffer += decoder.decode(value, { stream: true })
-        let idx
-        while ((idx = buffer.indexOf("\n\n")) !== -1) {
-          const block = buffer.slice(0, idx)
-          buffer = buffer.slice(idx + 2)
+        let separator = /\r?\n\r?\n/.exec(buffer)
+        while (separator) {
+          const block = buffer.slice(0, separator.index)
+          buffer = buffer.slice(separator.index + separator[0].length)
           const { event, data } = parseSseBlock(block)
           if (event === "token") {
             let token = data
@@ -133,14 +156,24 @@ export default function Chat() {
               }
               return next
             })
-          } else if (event === "error") {
-            setError(data || "Stream error")
-          }
+          } else if (event === "error") throw new Error(data || "Chat could not complete.")
+          else if (event === "done") return
+          separator = /\r?\n\r?\n/.exec(buffer)
         }
       }
     } catch (err) {
-      if ((err as Error).name !== "AbortError") setError((err as Error).message)
+      if (!controller.signal.aborted) {
+        setError((err as Error).message)
+        append(id, (messages) => messages.slice(0, -2))
+        try {
+          const messages = await api.get<Message[]>(`/api/reviews/${id}/messages`, controller.signal)
+          if (!controller.signal.aborted) append(id, () => messages)
+        } catch {
+          // Keep the previous thread available if the history could not be fetched.
+        }
+      }
     } finally {
+      void reader?.cancel().catch(() => undefined)
       setStreaming(false)
       abortRef.current = null
     }
@@ -160,7 +193,28 @@ export default function Chat() {
           </div>
         )}
 
-        {selected && thread.length === 0 && (
+        {selected && !historyLoaded && !currentHistoryError && (
+          <p className="mt-16 text-center text-[13px] text-muted-foreground" role="status">
+            Loading conversation…
+          </p>
+        )}
+        {selected && currentHistoryError && (
+          <div className="mt-16 text-center text-[13px]">
+            <p className="text-signal">{currentHistoryError}</p>
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-3"
+              onClick={() => {
+                setHistoryError(null)
+                setHistoryAttempt((attempt) => attempt + 1)
+              }}
+            >
+              Retry loading conversation
+            </Button>
+          </div>
+        )}
+        {selected && historyLoaded && thread.length === 0 && (
           <p className="mt-16 text-center text-[13px] text-muted-foreground">
             Ask the first question below.
           </p>
@@ -304,13 +358,13 @@ export default function Chat() {
               placeholder={
                 selected ? "Ask about this pull request…" : "Select a review to ask a question"
               }
-              disabled={!selected || streaming}
+              disabled={!selected || !historyLoaded || streaming}
               className="h-10 flex-1 bg-transparent px-1 text-[13.5px] outline-none placeholder:text-muted-foreground/60 disabled:cursor-not-allowed"
             />
             <Button
               type="submit"
               size="icon"
-              disabled={!selected || !question.trim() || streaming}
+              disabled={!selected || !historyLoaded || !question.trim() || streaming}
               className="size-8 shrink-0 rounded-full"
               aria-label="Send"
             >
@@ -375,7 +429,7 @@ const mdComponents = {
 function parseSseBlock(block: string): { event: string; data: string } {
   let event = "message"
   const dataLines: string[] = []
-  for (const line of block.split("\n")) {
+  for (const line of block.split(/\r?\n/)) {
     if (line.startsWith("event:")) event = line.slice(6).trim()
     else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""))
   }

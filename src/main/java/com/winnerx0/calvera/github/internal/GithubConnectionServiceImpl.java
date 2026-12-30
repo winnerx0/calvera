@@ -12,6 +12,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.HttpClientErrorException;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -29,7 +30,7 @@ class GithubConnectionServiceImpl implements GithubConnectionService {
     @Transactional
     public void saveOrUpdate(Long userId, String accessToken) {
 
-        GithubConnection connection = githubConnectionRepository.findByUserId(userId)
+        GithubConnection connection = githubConnectionRepository.findFirstByUserIdOrderByUpdatedAtDescIdDesc(userId)
                 .orElseGet(() -> {
                     GithubConnection c = new GithubConnection();
                     c.setUserId(userId);
@@ -45,15 +46,35 @@ class GithubConnectionServiceImpl implements GithubConnectionService {
     @Override
     @Transactional(readOnly = true)
     public Optional<String> findAccessToken(Long userId) {
-        return githubConnectionRepository.findByUserId(userId).map(GithubConnection::getAccessToken);
+        return githubConnectionRepository.findFirstByUserIdOrderByUpdatedAtDescIdDesc(userId).map(GithubConnection::getAccessToken);
+    }
+
+    @Override
+    public List<Long> findUsersWithAccessToken(String accessToken) {
+        return githubConnectionRepository.findUsersWithAccessToken(accessToken);
+    }
+
+    @Override
+    public Optional<Long> identifyGithubAccount(String accessToken) {
+        try {
+            GithubAccount account = githubRestClient.get()
+                    .uri("/user")
+                    .headers(headers -> headers.setBearerAuth(accessToken))
+                    .retrieve()
+                    .body(GithubAccount.class);
+            if (account == null || account.id() == null) {
+                throw new IllegalStateException("GitHub did not return an account ID");
+            }
+            return Optional.of(account.id());
+        } catch (HttpClientErrorException.Unauthorized revoked) {
+            return Optional.empty();
+        }
     }
 
     @Override
     public List<GithubRepoView> getUserRepos(Long userId) {
 
-        String accessToken = githubConnectionRepository.findByUserId(userId)
-                .orElseThrow(() -> new IllegalStateException("No GitHub connection found for user"))
-                .getAccessToken();
+        String accessToken = accessTokenOrThrow(userId);
 
         List<GithubRepoResponse> repos = githubRestClient.get()
                 .uri("/user/repos?per_page=100&sort=updated")
@@ -98,9 +119,8 @@ class GithubConnectionServiceImpl implements GithubConnectionService {
     }
 
     private String accessTokenOrThrow(Long userId) {
-        return githubConnectionRepository.findByUserId(userId)
-                .orElseThrow(() -> new IllegalStateException("No GitHub connection found for user"))
-                .getAccessToken();
+        return findAccessToken(userId)
+                .orElseThrow(() -> new IllegalStateException("No GitHub connection found for user"));
     }
 
     private GithubRepoView toView(GithubRepoResponse repo) {
@@ -118,6 +138,9 @@ class GithubConnectionServiceImpl implements GithubConnectionService {
                 pr.user() != null ? pr.user().login() : null,
                 pr.htmlUrl());
     }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record GithubAccount(Long id) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record GithubRepoResponse(

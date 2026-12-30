@@ -26,8 +26,8 @@ class UserController {
 
     @PutMapping("/me")
     public ResponseEntity<ApiResponse<UserView>> update(@RequestBody UpdateUserRequest request, Authentication authentication) {
-        if (request.username() == null || request.username().isBlank()) {
-            return ResponseEntity.badRequest().body(ApiResponse.error("Username is required"));
+        if (request.username() == null || request.username().isBlank() || request.username().trim().length() > 100) {
+            return ResponseEntity.badRequest().body(ApiResponse.error("Username must contain 1 to 100 characters"));
         }
         return userService.updateUsername(userId(authentication), request.username().trim())
                 .map(view -> ResponseEntity.ok(ApiResponse.ok(view)))

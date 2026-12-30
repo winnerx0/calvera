@@ -2,6 +2,7 @@ import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-route
 import { FolderGit2, LogOut, MessageSquare, Settings as SettingsIcon } from "lucide-react"
 import { auth } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { useSidebar } from "@/hooks/use-sidebar"
 import {
   Sidebar,
   SidebarContent,
@@ -15,7 +16,6 @@ import {
   SidebarProvider,
   SidebarRail,
   SidebarTrigger,
-  useSidebar,
 } from "@/components/ui/sidebar"
 
 const links = [

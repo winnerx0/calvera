@@ -28,10 +28,6 @@ spring:
   threads:
     virtual:
       enabled: true
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
   ai:
     openai:
       api-key: ${LLM_API_KEY}
@@ -42,9 +38,6 @@ spring:
           max-completion-tokens: 1024
 jwt:
   secret-key: ${JWT_SECRET_KEY}
-
-github:
-  token: ${GITHUB_TOKEN}
 
 app:
   frontend-url: ${FRONTEND_URL:http://localhost:5173}

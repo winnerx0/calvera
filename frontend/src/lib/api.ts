@@ -2,7 +2,9 @@ import type { ApiResponse } from "./types"
 
 const ACCESS_TOKEN_KEY = "calvera.accessToken"
 const REFRESH_TOKEN_KEY = "calvera.refreshToken"
-const API_URL = import.meta.env.VITE_API_URL?.replace(/\/$/, "") ?? ""
+const SESSION_ID_KEY = "calvera.sessionId"
+const API_URL = import.meta.env.VITE_API_URL?.replace(/\/$/, "")
+  ?? (import.meta.env.DEV ? "http://localhost:8080" : "")
 
 export function apiUrl(path: string) {
   return `${API_URL}${path.startsWith("/") ? path : `/${path}`}`
@@ -19,10 +21,11 @@ export const auth = {
     return Boolean(localStorage.getItem(ACCESS_TOKEN_KEY))
   },
   store(accessToken: string, refreshToken: string) {
-    localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
-    localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+    localStorage.setItem(SESSION_ID_KEY, crypto.randomUUID())
+    storeTokens(accessToken, refreshToken)
   },
   clear() {
+    localStorage.removeItem(SESSION_ID_KEY)
     localStorage.removeItem(ACCESS_TOKEN_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
   },
@@ -36,10 +39,19 @@ export class ApiError extends Error {
   }
 }
 
-let refreshPromise: Promise<boolean> | null = null
+function storeTokens(accessToken: string, refreshToken: string) {
+  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken)
+  localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+}
 
-async function refreshTokens(): Promise<boolean> {
-  const refreshToken = auth.refreshToken
+type SessionId = string | null
+let pendingRefresh: { sessionId: SessionId; refreshToken: string | null; promise: Promise<boolean> } | undefined
+
+function sessionMatches(sessionId: SessionId) {
+  return Boolean(auth.accessToken) && localStorage.getItem(SESSION_ID_KEY) === sessionId
+}
+
+async function refreshTokens(sessionId: SessionId, refreshToken: string | null): Promise<boolean> {
   if (!refreshToken) return false
   try {
     const response = await fetch(apiUrl("/api/auth/refresh"), {
@@ -53,33 +65,55 @@ async function refreshTokens(): Promise<boolean> {
       refreshToken: string
     }> | null
     if (!body?.success || !body.data) return false
-    auth.store(body.data.accessToken, body.data.refreshToken)
+    if (!sessionMatches(sessionId) || auth.refreshToken !== refreshToken) return false
+    storeTokens(body.data.accessToken, body.data.refreshToken)
     return true
   } catch {
     return false
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, isRetry = false): Promise<T> {
+async function authenticatedFetch(path: string, init?: RequestInit): Promise<Response> {
+  const sessionId = localStorage.getItem(SESSION_ID_KEY)
   const headers = new Headers(init?.headers)
-  headers.set("Content-Type", "application/json")
   const token = auth.accessToken
   if (token) headers.set("Authorization", `Bearer ${token}`)
 
   const response = await fetch(apiUrl(path), { ...init, headers })
+  if (token && !sessionMatches(sessionId)) throw new ApiError(401, "Session changed")
+  if (response.status !== 401) return response
 
-  if (response.status === 401) {
-    if (!isRetry) {
-      refreshPromise ??= refreshTokens().finally(() => {
-        refreshPromise = null
+  if (token && auth.accessToken === token) {
+    const refreshToken = auth.refreshToken
+    if (pendingRefresh?.sessionId !== sessionId || pendingRefresh?.refreshToken !== refreshToken) {
+      const promise = refreshTokens(sessionId, refreshToken).finally(() => {
+        if (pendingRefresh?.promise === promise) pendingRefresh = undefined
       })
-      const refreshed = await refreshPromise
-      if (refreshed) return request<T>(path, init, true)
+      pendingRefresh = { sessionId, refreshToken, promise }
     }
-    auth.clear()
-    window.location.assign("/login")
-    throw new ApiError(401, "Session expired")
+    await pendingRefresh.promise
+    if (!sessionMatches(sessionId)) throw new ApiError(401, "Session changed")
   }
+
+  const currentToken = auth.accessToken
+  if (token && currentToken && currentToken !== token) {
+    headers.set("Authorization", `Bearer ${currentToken}`)
+    const retry = await fetch(apiUrl(path), { ...init, headers })
+    if (!sessionMatches(sessionId)) throw new ApiError(401, "Session changed")
+    if (retry.status !== 401) return retry
+    if (auth.accessToken !== currentToken) throw new ApiError(401, "Session changed")
+  } else if (!token && currentToken) {
+    throw new ApiError(401, "Session changed")
+  }
+  auth.clear()
+  window.location.assign("/login")
+  throw new ApiError(401, "Session expired")
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers)
+  if (init?.body) headers.set("Content-Type", "application/json")
+  const response = await authenticatedFetch(path, { ...init, headers })
 
   if (response.status === 204) return undefined as T
 
@@ -93,7 +127,9 @@ async function request<T>(path: string, init?: RequestInit, isRetry = false): Pr
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
+  get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal }),
+  stream: (path: string, signal: AbortSignal) =>
+    authenticatedFetch(path, { headers: { Accept: "text/event-stream" }, signal }),
   post: <T>(path: string, data: unknown) =>
     request<T>(path, { method: "POST", body: JSON.stringify(data) }),
   patch: <T>(path: string, data: unknown) =>
